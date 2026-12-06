@@ -13,14 +13,16 @@ const woodDark = Color(0xFF2B160A);
 class GameScreen extends StatefulWidget {
   final Settings settings;
   final Stats stats;
-  const GameScreen({super.key, required this.settings, required this.stats});
+  final DEngine? resume;
+  const GameScreen({super.key, required this.settings, required this.stats, this.resume});
 
   @override
   State<GameScreen> createState() => _GameScreenState();
 }
 
 class _GameScreenState extends State<GameScreen> {
-  late final GameController c = GameController(widget.settings, widget.stats);
+  late final GameController c =
+      GameController(widget.settings, widget.stats, resume: widget.resume);
 
   @override
   void dispose() {
@@ -33,14 +35,17 @@ class _GameScreenState extends State<GameScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('تخرج من اللعبة؟'),
-        content: const Text('اللعبة الحالية مش هتتحفظ ومش هتتحسب في الاحصائيات.'),
+        content: const Text('المباراة هتتحفظ، وتقدر تكملها من الصفحة الرئيسية في اي وقت.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('كمل لعب')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('اخرج')),
         ],
       ),
     );
-    if (ok == true && mounted) Navigator.pop(context);
+    if (ok == true && mounted) {
+      await c.saveGame();
+      if (mounted) Navigator.pop(context);
+    }
   }
 
   Future<void> _tapTile(Tile t) async {
@@ -153,6 +158,9 @@ class _GameScreenState extends State<GameScreen> {
 
   Widget _chip(int p) {
     final active = c.e.phase == DPhase.playing && c.e.turn == p;
+    final accent = c.teamMode
+        ? (c.e.sameTeam(p, 0) ? const Color(0xFF57D98A) : const Color(0xFFE06C6C))
+        : gold;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 250),
       margin: const EdgeInsets.symmetric(horizontal: 3),
@@ -167,8 +175,9 @@ class _GameScreenState extends State<GameScreen> {
         Text(c.nameOf(p),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: active ? gold : Colors.white70, fontSize: 12, fontWeight: FontWeight.bold)),
-        Text('${c.e.score[p]}',
+            style: TextStyle(
+                color: active ? accent : Colors.white70, fontSize: 12, fontWeight: FontWeight.bold)),
+        Text('${c.e.teamScore(p)}',
             style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w900)),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           const Icon(Icons.view_agenda_outlined, size: 12, color: Colors.white54),
@@ -266,6 +275,9 @@ class _GameScreenState extends State<GameScreen> {
         Text(s, style: const TextStyle(color: gold, fontSize: 15, fontWeight: FontWeight.bold)),
         if (ends.isNotEmpty)
           Text(ends, style: const TextStyle(color: Colors.white54, fontSize: 12)),
+        if (c.hintText.isNotEmpty)
+          Text('تلميح: ${c.hintText}',
+              style: const TextStyle(color: Color(0xFFFFD98A), fontSize: 13, fontWeight: FontWeight.bold)),
       ]),
     );
   }
@@ -276,20 +288,22 @@ class _GameScreenState extends State<GameScreen> {
     final canDraw = mine && e.canDraw(e.turn);
     final canPass = mine && e.mustPass(e.turn);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(children: [
-        Expanded(
-          child: FilledButton.icon(
-            style: FilledButton.styleFrom(
-                backgroundColor: gold,
-                foregroundColor: woodDark,
-                disabledBackgroundColor: const Color(0x33E9B949)),
-            onPressed: canDraw ? c.draw : null,
-            icon: const Icon(Icons.add_card_rounded),
-            label: Text('اسحب (${e.yard.length})'),
+        if (e.cfg.drawFromYard) ...[
+          Expanded(
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                  backgroundColor: gold,
+                  foregroundColor: woodDark,
+                  disabledBackgroundColor: const Color(0x33E9B949)),
+              onPressed: canDraw ? c.draw : null,
+              icon: const Icon(Icons.add_card_rounded),
+              label: const Text('اسحب', maxLines: 1),
+            ),
           ),
-        ),
-        const SizedBox(width: 10),
+          const SizedBox(width: 8),
+        ],
         Expanded(
           child: OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
@@ -297,6 +311,17 @@ class _GameScreenState extends State<GameScreen> {
             onPressed: canPass ? c.doPass : null,
             icon: const Icon(Icons.skip_next_rounded),
             label: const Text('عدّي'),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFFFFD98A),
+                side: const BorderSide(color: Color(0x88E9B949))),
+            onPressed: c.canHint ? c.askHint : null,
+            icon: const Icon(Icons.lightbulb_outline_rounded),
+            label: const Text('تلميح'),
           ),
         ),
       ]),
@@ -326,6 +351,7 @@ class _GameScreenState extends State<GameScreen> {
               itemBuilder: (context, i) {
                 final t = hand[i];
                 final can = playable.contains(t);
+                final hinted = c.hint?.tile == t;
                 return _popIn(
                   ValueKey('h${t.a}${t.b}'),
                   GestureDetector(
@@ -333,7 +359,7 @@ class _GameScreenState extends State<GameScreen> {
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 200),
                       transform: Matrix4.translationValues(0, can ? -6 : 0, 0),
-                      child: TileView(t.a, t.b, long: 84, vertical: true, dim: mine && !can, glow: can),
+                      child: TileView(t.a, t.b, long: 84, vertical: true, dim: mine && !can, glow: can || hinted),
                     ),
                   ),
                 );
@@ -370,10 +396,10 @@ class _GameScreenState extends State<GameScreen> {
     final e = c.e;
     final o = e.outcome!;
     final over = e.phase == DPhase.gameEnd;
-    final userWon = !c.pass && o.winner == 0;
+    final userWon = !c.local && o.winner >= 0 && c.e.sameTeam(o.winner, 0);
     String title;
     if (over) {
-      title = c.pass
+      title = c.local
           ? 'الفايز ${c.nameOf(o.winner)}!'
           : userWon
               ? 'مبروك! كسبت اللعبة'
@@ -389,7 +415,7 @@ class _GameScreenState extends State<GameScreen> {
       color: const Color(0xCC000000),
       alignment: Alignment.center,
       child: Stack(alignment: Alignment.center, children: [
-        if (userWon || (c.pass && over)) const Positioned.fill(child: IgnorePointer(child: Confetti())),
+        if (userWon || (c.local && over)) const Positioned.fill(child: IgnorePointer(child: Confetti())),
         TweenAnimationBuilder<double>(
           tween: Tween(begin: 0.7, end: 1),
           duration: const Duration(milliseconds: 420),
@@ -423,11 +449,13 @@ class _GameScreenState extends State<GameScreen> {
                             style: TextStyle(
                                 color: p == o.winner ? gold : Colors.white70, fontWeight: FontWeight.bold))),
                     Text('باقي ${o.pips[p]} نقطة   ', style: const TextStyle(color: Colors.white54, fontSize: 13)),
-                    Text('${e.score[p]}',
+                    Text('${e.teamScore(p)}',
                         style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 18)),
                   ]),
                 ),
-              if (over) Text('الهدف $targetScore نقطة', style: const TextStyle(color: Colors.white38, fontSize: 12)),
+              if (over)
+                Text('الهدف ${c.e.cfg.target} نقطة',
+                    style: const TextStyle(color: Colors.white38, fontSize: 12)),
               const SizedBox(height: 16),
               Row(children: [
                 if (over)

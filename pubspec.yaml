@@ -1,7 +1,7 @@
 name: domino
 description: DOMINO - offline domino game
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.0+2
 
 environment:
   sdk: ^3.14.0
